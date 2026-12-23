@@ -68,9 +68,16 @@ def _expected_suffix() -> str:
 
 
 class TestUserAgentDeduplication:
-    """Wrapping an already decorated User-Agent must not stack the SDK suffix."""
+    """Only an exact copy of the current suffix at the very end of the value is
+    removed; everything else in the original belongs to the caller."""
 
     CALLER = "my-app/2.0 python-requests/2.31.0"
+
+    def _kept_verbatim(self, original: str) -> None:
+        """``original`` survives untouched, followed by exactly one current suffix."""
+        assert build_user_agent(original) == f"{original} {_expected_suffix()}"
+
+    # Three consecutive calls (requested coverage) -----------------------------
 
     def test_three_consecutive_calls_keep_caller_identity(self):
         """Calling build_user_agent three times in a row keeps the caller's
@@ -97,52 +104,79 @@ class TestUserAgentDeduplication:
         assert twice == once
         assert thrice == once
 
+    def test_three_consecutive_calls_keep_caller_content(self):
+        """Three calls on caller content that already ends with the current
+        suffix keep that content and still return a single suffix."""
+        expected = f"{self.CALLER} wrapper/3.0 {_expected_suffix()}"
+        ua = expected
+        for _ in range(3):
+            ua = build_user_agent(ua)
+        assert ua == expected
+
+    # Exact current suffix at the end ------------------------------------------
+
     def test_is_idempotent(self):
         """build_user_agent(build_user_agent(x)) == build_user_agent(x)."""
         for original in (self.CALLER, "", None):
             once = build_user_agent(original)
             assert build_user_agent(once) == once
 
-    def test_stale_sdk_version_is_replaced_by_current(self):
-        """A suffix left by an older SDK version is replaced, not kept twice."""
-        ua = build_user_agent(f"{self.CALLER} {get_os_metadata()} agentarts-sdk-python/0.0.1")
-        assert ua == f"{self.CALLER} {_expected_suffix()}"
-        assert "agentarts-sdk-python/0.0.1" not in ua
-
-    def test_suffix_from_other_system_is_replaced(self):
-        """A suffix built on another system does not stack next to the current one."""
-        ua = build_user_agent(
-            f"{self.CALLER} os/OtherOS/1.0 agentarts-sdk-python/{get_sdk_version()}"
-        )
-        assert ua == f"{self.CALLER} {_expected_suffix()}"
-        assert "os/OtherOS/1.0" not in ua
-
-    def test_caller_tokens_between_suffixes_are_kept(self):
-        """Tokens a middle layer added between two suffixes are preserved."""
-        original = (
-            f"{self.CALLER} os/OtherOS/1.0 agentarts-sdk-python/0.0.1 "
-            f"wrapper/3.0 {get_os_metadata()} agentarts-sdk-python/{get_sdk_version()}"
-        )
-        ua = build_user_agent(original)
-        assert ua == f"{self.CALLER} wrapper/3.0 {_expected_suffix()}"
-
-    def test_only_sdk_tokens_yield_bare_suffix(self):
-        """Nothing but the suffix remains when the original holds only SDK tokens."""
+    def test_only_current_suffix_yields_bare_suffix(self):
+        """Nothing but the suffix remains when the original is only the suffix."""
         assert build_user_agent(_expected_suffix()) == _expected_suffix()
-        assert build_user_agent(f"{_expected_suffix()} {_expected_suffix()}") == _expected_suffix()
-        assert build_user_agent("os/OtherOS/1.0") == _expected_suffix()
-        assert build_user_agent(f"agentarts-sdk-python/{get_sdk_version()}") == _expected_suffix()
+        assert build_user_agent(f"  {_expected_suffix()}  ") == _expected_suffix()
 
-    def test_similar_looking_caller_tokens_are_kept(self):
-        """Only exact SDK token shapes are removed; look-alikes stay."""
-        original = (
+    def test_stacked_trailing_suffixes_collapse_to_one(self):
+        """Several copies of the current suffix at the end (as the previous
+        implementation produced) collapse to one."""
+        suffix = _expected_suffix()
+        stacked = f"{self.CALLER} {suffix} {suffix} {suffix}"
+        assert build_user_agent(stacked) == f"{self.CALLER} {suffix}"
+
+    def test_only_trailing_suffix_is_removed(self):
+        """A copy that is not at the end is the caller's and stays put."""
+        original = f"{self.CALLER} {_expected_suffix()} wrapper/3.0 {_expected_suffix()}"
+        assert build_user_agent(original) == original
+
+    # Caller content kept verbatim ---------------------------------------------
+
+    def test_suffix_with_different_version_is_kept(self):
+        """A complete suffix carrying another SDK version is the caller's."""
+        original = f"{self.CALLER} {get_os_metadata()} agentarts-sdk-python/0.0.1"
+        self._kept_verbatim(original)
+
+    def test_suffix_with_different_system_is_kept(self):
+        """A complete suffix carrying another system is the caller's."""
+        original = f"{self.CALLER} os/OtherOS/1.0 agentarts-sdk-python/{get_sdk_version()}"
+        self._kept_verbatim(original)
+
+    def test_isolated_sdk_tokens_are_kept(self):
+        """A lone system or version token (no complete suffix) is the caller's."""
+        self._kept_verbatim(f"{self.CALLER} {get_os_metadata()}")
+        self._kept_verbatim(f"{self.CALLER} agentarts-sdk-python/{get_sdk_version()}")
+        self._kept_verbatim(get_os_metadata())
+        self._kept_verbatim(f"agentarts-sdk-python/{get_sdk_version()}")
+
+    def test_my_prefixed_lookalikes_are_kept(self):
+        """Look-alikes carrying a ``my-`` prefix are the caller's, even when the
+        rest matches the current system and version exactly."""
+        self._kept_verbatim(
+            f"{self.CALLER} my-{get_os_metadata()} my-agentarts-sdk-python/{get_sdk_version()}"
+        )
+        self._kept_verbatim(
+            f"{self.CALLER} my-{get_os_metadata()} agentarts-sdk-python/{get_sdk_version()}"
+        )
+        self._kept_verbatim(
+            f"{self.CALLER} {get_os_metadata()} my-agentarts-sdk-python/{get_sdk_version()}"
+        )
+
+    def test_other_lookalike_tokens_are_kept(self):
+        """Tokens merely shaped like the SDK ones are the caller's."""
+        self._kept_verbatim(
             "myos/Linux/6 agentarts-sdk-python-extra/1.0 xagentarts-sdk-python/1.0 "
             "agentarts-sdk-python/0.1.11/extra"
         )
-        ua = build_user_agent(original)
-        assert ua == f"{original} {_expected_suffix()}"
 
     def test_caller_value_is_kept_verbatim(self):
         """Whitespace inside the caller's value is not normalised."""
-        original = "Mozilla/5.0 (X11; Linux x86_64)  MyApp/1.0"
-        assert build_user_agent(original) == f"{original} {_expected_suffix()}"
+        self._kept_verbatim("Mozilla/5.0 (X11; Linux x86_64)  MyApp/1.0")

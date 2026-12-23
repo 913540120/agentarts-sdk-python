@@ -2,30 +2,18 @@
 
 Builds a User-Agent suffix of the form
 ``os/<system>/<release> agentarts-sdk-python/<version>`` and appends it to an
-existing value rather than replacing it. Tokens of that form already present in
-the existing value are removed first, so wrapping a User-Agent that an earlier
-layer already decorated does not stack the same suffix again.
+existing value rather than replacing it. A complete suffix identical to the
+current one already at the end of the existing value is removed first, so
+wrapping a User-Agent that an earlier layer already decorated does not stack
+the same suffix again.
 """
 
 import platform
-import re
 from importlib.metadata import PackageNotFoundError, version
 
 SDK_DISTRIBUTION = "agentarts-sdk"
 SDK_PRODUCT = "agentarts-sdk-python"
-_OS_TOKEN_PREFIX = "os/"
 _FALLBACK_VERSION = "0.1.0"
-
-# The two tokens this module appends, matched by shape: ``os/<system>/<release>``
-# and ``agentarts-sdk-python/<version>``. Only whole whitespace-delimited tokens
-# match, so a caller's own product token is never touched. The leading ``\s*``
-# swallows the separator in front of a removed token so no gap is left behind.
-_SDK_TOKEN_RE = re.compile(
-    r"\s*(?<!\S)(?:"
-    rf"{re.escape(_OS_TOKEN_PREFIX)}[^/\s]*/[^/\s]*"
-    rf"|{re.escape(SDK_PRODUCT)}/[^/\s]*"
-    r")(?!\S)"
-)
 
 
 def get_sdk_version() -> str:
@@ -38,18 +26,39 @@ def get_sdk_version() -> str:
 
 def get_os_metadata() -> str:
     """Return the operating system metadata in ``os/<system>/<release>`` form."""
-    return f"{_OS_TOKEN_PREFIX}{platform.system()}/{platform.release()}"
+    return f"os/{platform.system()}/{platform.release()}"
+
+
+def _without_trailing_suffix(value: str, suffix: str) -> str:
+    """Drop every copy of ``suffix`` that ends ``value`` as a whole trailing part.
+
+    Only an exact match that is either the whole value or preceded by
+    whitespace counts; a copy glued to the preceding token (``my-os/...``) is
+    left alone. Anything before that trailing run is returned untouched.
+    """
+    while True:
+        candidate = value.rstrip()
+        if not candidate.endswith(suffix):
+            return value
+        head = candidate[: -len(suffix)]
+        if head and not head[-1].isspace():
+            return value
+        value = head
 
 
 def build_user_agent(original: str | None = None) -> str:
     """Append the SDK version and OS metadata to an existing User-Agent.
 
-    Any ``os/<system>/<release>`` and ``agentarts-sdk-python/<version>`` tokens
-    already present in ``original`` are dropped first, so calling this on a
-    value that an earlier layer already decorated (for instance a session's
-    User-Agent handed down through another client's config) returns the same
-    result as a single call, carrying the current OS and SDK version. Every
-    other token of ``original`` is kept unchanged.
+    A complete suffix identical to the current one (``os/<system>/<release>
+    agentarts-sdk-python/<version>``) found at the end of ``original`` is
+    removed first, together with any further copies directly before it, so
+    calling this on a value that an earlier layer already decorated (for
+    instance a session's User-Agent handed down through another client's
+    config) returns the same result as a single call. Everything else in
+    ``original`` belongs to the caller and is kept unchanged: a suffix with a
+    different system or version, an isolated ``os/...`` or
+    ``agentarts-sdk-python/...`` token, and look-alikes such as
+    ``my-os/Linux/6``.
 
     Args:
         original: The pre-existing User-Agent value to preserve. When omitted,
@@ -63,7 +72,7 @@ def build_user_agent(original: str | None = None) -> str:
         return suffix
     # ``str()`` keeps accepting any truthy object, as the previous f-string
     # based implementation did, in case a header lookup yields a non-str.
-    preserved = _SDK_TOKEN_RE.sub("", str(original)).strip()
+    preserved = _without_trailing_suffix(str(original), suffix).strip()
     if not preserved:
         return suffix
     return f"{preserved} {suffix}"
