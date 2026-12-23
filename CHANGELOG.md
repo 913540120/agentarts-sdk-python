@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Network errors in memory HTTP clients no longer reported as HTTP 503; they now use `status_code=0` (no server response) with the original exception preserved via `__cause__`
 - 2xx responses with non-JSON bodies are now classified as `PARSE_ERROR` instead of being mislabeled as network errors
 - `delete_thread` / `adelete_thread` now clean up the persisted-count tracking even when session deletion fails (via `try/finally`)
+- `build_user_agent` no longer stacks the `os/<system>/<release> agentarts-sdk-python/<version>` suffix when called on a User-Agent that already ends with an exact copy of the current suffix (e.g. a session header handed down through another client's config); everything else in the value, including a suffix with a different system or version, is kept as the caller's
 
 
 ## [0.1.3] - 2026-06-06
